@@ -1872,12 +1872,12 @@ mod tests {
         let mut learner = Learner::new();
         for value in [7u32, 200, 9999] {
             for _ in 0..5 {
-                learner.observe(&vec![value; 4]);
+                learner.observe(&[value; 4]);
             }
         }
         assert_eq!(learner.skill_count(), 1);
 
-        let (out, cost) = learner.generate(&vec![42, 42, 42, 42], true);
+        let (out, cost) = learner.generate(&[42, 42, 42, 42], true);
         assert_eq!(out, vec![42, 42, 42, 42]);
         assert_eq!(cost, 1);
     }
@@ -1921,7 +1921,7 @@ mod tests {
 
         let mut learner = Learner::new();
         for _ in 0..5 {
-            learner.observe(&vec![1, 0, 1, 0]);
+            learner.observe(&[1, 0, 1, 0]);
         }
         assert_eq!(learner.skill_count(), 1);
         learner.save_to_file(&path).unwrap();
@@ -1933,14 +1933,14 @@ mod tests {
         assert_eq!(loaded, 1);
         assert_eq!(restarted.skill_count(), 1);
 
-        let (out, cost) = restarted.generate(&vec![1, 0, 1, 0], true);
+        let (out, cost) = restarted.generate(&[1, 0, 1, 0], true);
         assert_eq!(out, vec![1, 0, 1, 0]);
         assert_eq!(cost, 1);
 
         // Loaded skills' signatures are known, so re-observing the same
         // shape must not compile a duplicate skill.
         for _ in 0..5 {
-            restarted.observe(&vec![1, 0, 1, 0]);
+            restarted.observe(&[1, 0, 1, 0]);
         }
         assert_eq!(restarted.skill_count(), 1);
 
@@ -2035,12 +2035,12 @@ mod tests {
         let mut learner = Learner::new();
         // Learn a constant baseline
         for _ in 0..5 {
-            learner.observe(&vec![42, 42, 42, 42]);
+            learner.observe(&[42, 42, 42, 42]);
         }
         // Known pattern should show compression
-        let ratio_known = learner.check_anomaly(&vec![42, 42, 42, 42]);
+        let ratio_known = learner.check_anomaly(&[42, 42, 42, 42]);
         // Unknown pattern should show less compression
-        let ratio_unknown = learner.check_anomaly(&vec![1, 3, 7, 15]);
+        let ratio_unknown = learner.check_anomaly(&[1, 3, 7, 15]);
         assert!(ratio_known >= ratio_unknown);
     }
 
@@ -2323,9 +2323,9 @@ mod tests {
         ] {
             let mut vm = VM::new();
             assert_eq!(
-                vm.load_skills(bad.as_bytes()).unwrap(),
-                0,
-                "should have skipped the bad line: {}",
+                vm.load_skills(bad.as_bytes()).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidData,
+                "should have rejected the bad line: {}",
                 bad
             );
             assert_eq!(vm.skill_count(), 0);

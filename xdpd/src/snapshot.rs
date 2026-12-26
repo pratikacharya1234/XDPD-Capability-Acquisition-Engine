@@ -154,3 +154,6 @@ fn replace(
         "no free snapshot temporary name",
     ))
 }
+
+#[cfg(test)]
+mod tests;
