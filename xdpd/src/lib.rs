@@ -183,7 +183,7 @@ impl Pattern {
         }
     }
 
-    /// Complexity score: lower is more compressed.
+    /// Encoded body opcodes excluding the terminal Ret. Saturates on overflow.
     pub fn complexity(&self) -> usize {
         match self {
             Pattern::Constant { .. } => 1,
@@ -191,8 +191,7 @@ impl Pattern {
             Pattern::Repeat { unit, count } => unit
                 .len()
                 .saturating_mul(*count)
-                .saturating_mul(2)
-                .saturating_add(1),
+                .saturating_mul(LITERAL_COST as usize),
         }
     }
 
@@ -3024,3 +3023,6 @@ mod tests {
         assert_eq!(ratio, 1.0);
     }
 }
+
+#[cfg(test)]
+mod accounting;
