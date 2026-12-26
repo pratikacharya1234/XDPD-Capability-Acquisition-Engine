@@ -812,10 +812,10 @@ impl VM {
 // ---------------------------------------------------------------------------
 
 /// Detect invariants in a token sequence.
-/// Returns `None` if no structural pattern is found.
+/// Returns `None` for inputs over 1,048,576 tokens or without a pattern.
 pub fn detect_pattern(seq: &[Token]) -> Option<Pattern> {
     let n = seq.len();
-    if n < 2 {
+    if !(2..=MAX_SPAN).contains(&n) {
         return None;
     }
 
@@ -874,7 +874,7 @@ pub fn detect_pattern(seq: &[Token]) -> Option<Pattern> {
 ///
 /// Runs are maximal and non-overlapping: the longest run at each position wins,
 /// and scanning resumes after it. Without that, one long run would also emit
-/// every shorter run inside itself.
+/// every shorter run inside itself. Runs over 1,048,576 tokens are skipped.
 pub fn scan_runs(seq: &[Token], min_run: usize) -> Vec<Pattern> {
     let mut out = Vec::new();
     let n = seq.len();
@@ -896,7 +896,9 @@ pub fn scan_runs(seq: &[Token], min_run: usize) -> Vec<Pattern> {
             j += 1;
         }
         let len = j - i + 1;
-        if len >= min_run {
+        if len > MAX_SPAN {
+            i = j + 1;
+        } else if len >= min_run {
             out.push(if delta == 0 {
                 Pattern::Constant { value: seq[i], len }
             } else {
@@ -935,8 +937,9 @@ pub fn scan_runs(seq: &[Token], min_run: usize) -> Vec<Pattern> {
 /// `Learner::observe` keeps one only when no structural shape already describes
 /// the sequence, so `[7,7,7,7]` still compiles a constant run rather than a
 /// redundant four-slot literal. Use [`PatternShape::is_literal_template`].
+/// Records over 1,048,576 tokens cannot form an expandable template.
 pub fn align_template(a: &[Token], b: &[Token]) -> Option<PatternShape> {
-    if a.len() != b.len() || a.is_empty() {
+    if a.len() != b.len() || a.is_empty() || a.len() > MAX_SPAN {
         return None;
     }
     let slots: Vec<Slot> = a
@@ -3012,6 +3015,21 @@ mod tests {
             "scaling looks linear in table size: {:?} -> {:?}",
             small,
             large
+        );
+    }
+
+    #[test]
+    fn detectors_only_return_expandable_patterns() {
+        let mut input = vec![7; MAX_SPAN];
+        assert_eq!(detect_pattern(&input).unwrap().generate(), input);
+        assert_eq!(scan_runs(&input, 3)[0].generate(), input);
+        input.push(7);
+        assert!(detect_pattern(&input).is_none());
+        assert!(align_template(&input, &input).is_none());
+        input.extend([2, 2, 2]);
+        assert_eq!(
+            scan_runs(&input, 3),
+            [Pattern::Constant { value: 2, len: 3 }]
         );
     }
 
