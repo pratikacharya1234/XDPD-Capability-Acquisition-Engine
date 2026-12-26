@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased — Phase 8.1
+## 0.4.0
+
+See [release notes and migration guidance](docs/v0.4.0.md). Detection and
+alignment now reject unexpandable results. Run scanning skips oversized runs.
+
+### Composition and scoring
 
 - Raw generation and repeat complexity exclude the terminal return. Recheck
   thresholds based on old compression ratios.
@@ -8,7 +13,7 @@
 - Indexed composition now considers single-copy repeats and breaks ties by
   skill key across buckets. See [verification and compatibility](docs/phase-8.1.md).
 
-## Unreleased — Phase 8.0
+### Persistence and checked execution
 
 - Skill saves propagate serialization, write and flush failures. File saves
   synchronize a new sibling before replacement. See [failure boundaries](docs/phase-8.0.md).

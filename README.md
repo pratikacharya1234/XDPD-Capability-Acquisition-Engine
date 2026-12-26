@@ -22,7 +22,24 @@ Observation Stream -> Pattern Detection -> Subroutine Compilation -> DP Composit
 
 Starts with 5 primitives: `Load`, `Output`, `Seq`, `Call`, `Ret`. All other capabilities are learned.
 
-## Measured on real data
+## v0.4.0 verification
+
+[Release notes and compatibility changes](docs/v0.4.0.md) cover strict
+snapshot loading, checked expansion, read-only scoring and deterministic ties.
+
+All 69 Phase 8.1 tests and one additional release regression pass. An independent
+solver checked 64 skill subsets and every binary input of length 0–6 against
+both composition paths. Across **16,256 comparisons** we observed zero
+optimal-cost mismatches and zero reconstruction failures.
+
+On an AMD Ryzen 7 8840HS (Linux x86-64), local median scoring latency
+was 33.489 µs in Phase 8.0 and 18.307 µs in Phase 8.1. The release-mode
+probe used 32 arithmetic skills, 128 tokens and three processes per revision,
+each with one warmup and 11 measured batches of 500 operations. These are
+medians of process medians under uncontrolled scheduling. The probe covers
+the scan path only. See [methodology and ranges](docs/phase-8.1.md).
+
+## Historical benchmarks on real data
 
 Read this before the demo numbers below it.
 

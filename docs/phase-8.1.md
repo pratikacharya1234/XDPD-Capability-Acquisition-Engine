@@ -89,8 +89,8 @@ release library. From the repository root run
 
 ```sh
 cargo build --locked --release --manifest-path xdpd/Cargo.toml
-rustc -O --edition 2021 examples/phase81.rs --extern xdpd=xdpd/target/release/libxdpd.rlib -o /tmp/xdpd-probe
-/tmp/xdpd-probe
+rustc -O --edition 2021 examples/phase81.rs --extern xdpd=xdpd/target/release/libxdpd.rlib -o xdpd/target/xdpd-probe
+xdpd/target/xdpd-probe
 ```
 
 32 arithmetic skills, 128 fixed tokens, 500 operations per batch, one warmup

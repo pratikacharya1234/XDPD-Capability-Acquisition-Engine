@@ -1,6 +1,6 @@
 # XDPD Architecture
 
-**Current shipped**: 0.3.0 · **This document describes**: 0.3.0
+**Current architecture** — [0.4.0](v0.4.0.md). Historical sections retain their original versions.
 **Research basis**: live literature and market review, July 2026 (Part 0). Sources at the end.
 **Rule for this document**: every claim is tagged `[PROVEN]`, `[CONTESTED]`, `[OPEN]`, or
 `[OURS-UNVERIFIED]`. Parts II–III are verified against `xdpd/src/lib.rs` by reading it.
@@ -178,7 +178,7 @@ guess rather than a measurement moved grouping accuracy *backwards*, 32.4% to 22
 
 ---
 
-## Part II — Current Architecture (0.3.0, verified against code)
+## Part II — Current Architecture (0.4.0)
 
 ```
   DOMAIN ADAPTER (caller's job)  ->  Vec<Token = u32>
@@ -197,9 +197,9 @@ guess rather than a measurement moved grouping accuracy *backwards*, 32.4% to 22
       DP per position: naive emit (2 ops) vs Call (1 op)
       candidates narrowed by MatchKey probe, verified by PatternShape::matches()
     VM::run()  |  Load · Output · Seq · Call(name,params) · Ret
-  CONTROL PLANE — the only memory
-    VM.subroutines: HashMap<String, Skill>                        lib:291
-    Learner.learned_signatures: HashSet<String>                   lib:690
+  PERSISTENCE AND WORKING STATE
+    VM.subroutines: HashMap<String, Skill>
+    Learner.learned_signatures: HashSet<String>
     save/load — XDPD_SKILLS_V2, TSV, one skill per line (V1 still loads)
 ```
 
@@ -207,11 +207,11 @@ guess rather than a measurement moved grouping accuracy *backwards*, 32.4% to 22
 
 | | values | structure |
 |---|---|---|
-| `Pattern` (`lib:94`) | ✅ `start`, `value`, `unit` | ✅ |
-| `PatternShape` (`lib:193`) | ❌ stripped | ✅ `delta`, `len`, `unit_len`, `count` |
+| `Pattern` | ✅ `start`, `value`, `unit` | ✅ |
+| `PatternShape` | Fixed template values retained | ✅ `delta`, `len`, `unit_len`, `count` |
 
 A `Skill` stores the shape, never the instance. The body does not exist at rest —
-`to_instructions(params)` (`lib:255`) synthesizes it at call time, which is why
+`try_to_instructions(params)` synthesizes it at call time, which is why
 `Instr::Call` carries `(name, params)`. **Remember this ABI; §IV.1 depends on it.**
 
 **Cost accounting** follows the [Phase 8.1 contract](phase-8.1.md).
