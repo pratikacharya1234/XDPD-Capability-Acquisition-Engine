@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — Phase 8.1
+
+- Raw generation and repeat complexity exclude the terminal return. Recheck
+  thresholds based on old compression ratios.
+- `check_anomaly` accepts a shared reference and leaves VM and learner state intact.
+- Indexed composition now considers single-copy repeats and breaks ties by
+  skill key across buckets. See [verification and compatibility](docs/phase-8.1.md).
+
 ## Unreleased — Phase 8.0
 
 - Skill saves propagate serialization, write and flush failures. File saves

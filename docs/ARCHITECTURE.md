@@ -214,16 +214,12 @@ A `Skill` stores the shape, never the instance. The body does not exist at rest 
 `to_instructions(params)` (`lib:255`) synthesizes it at call time, which is why
 `Instr::Call` carries `(name, params)`. **Remember this ABI; §IV.1 depends on it.**
 
-**Two cost models, never to be conflated:**
-
-| Metric | Where | `Call` counts as |
-|---|---|---|
-| Program-level | `compose()` → `dp[n]` | 1, always |
-| Execution-level | `VM::instr_count` | every instruction in the synthesized body |
-
-`Constant`/`Arithmetic` compress at both levels (`[Seq, Ret]`, 2 instructions for any length).
-`Repeat` compresses **only at program level** — its body is `unit_len * 2 * count + 1`
-instructions (`lib:263`), equal to naive emission. Every README headline is program-level.
+**Cost accounting** follows the [Phase 8.1 contract](phase-8.1.md).
+Composition minimizes top-level opcodes excluding the common terminal return.
+A call costs one even when it binds several parameters. Execution counts the
+call, its body and all returns. Library storage and amortized reuse require
+separate units. Scoring uses the plan without VM execution or reinforcement.
+Equal-cost paths prefer the earliest final step and then the smallest skill key.
 
 ---
 
@@ -438,8 +434,7 @@ Two more found and fixed while preparing the release:
 
 The [Phase 8.0 contract](phase-8.0.md) defines the checked compilation API,
 snapshot merge rules and durability limits. Check `VM::last_error` after
-execution before using the output. The cost table describes instruction
-costs. The two generation paths still count the final return differently.
+execution before using the output. The table gives encoded costs for top-level instructions.
 
 | Instruction | Effect | Program-level cost |
 |---|---|---|
@@ -447,7 +442,7 @@ costs. The two generation paths still count the final return differently.
 | `Output` | push `reg` | 1 |
 | `Seq(start, delta, len)` | emit arithmetic run | 1 |
 | `Call(name, params)` | synthesize body from shape+params, run, return | 1 regardless of body |
-| `Ret` | return | 1 |
+| `Ret` | return | 0 for terminal framing |
 
 `Call` saves `pc`, swaps `program` for the synthesized body, runs to `Ret`, restores both — a
 skill's body never exists at rest, only during its own invocation. Slotted templates (IV.1)

@@ -22,16 +22,16 @@ cargo run --release -- path/to/file.csv
 ```
 Sequence                                          Tokens  Naive ops Learned ops
 ------------------------------------------------------------------------------
-Latency baseline (exact match)                         6         13          1
-S&P 500 rally (exact match)                            5         11          1
-IoT heartbeat (exact match)                           20         41          1
-Latency baseline repeated 4x                          24         49          4
-S&P 500 rally repeated 3x                             15         31          3
-Cross-domain: latency + S&P + IoT                     31         63          3
+Constant run (exact match)                             6         12          1
+Arithmetic run (exact match)                           5         10          1
+IoT heartbeat (exact match)                           20         40          1
+Latency baseline repeated 4x                          24         48          2
+S&P 500 rally repeated 3x                             15         30          3
+Cross-domain: latency + S&P + IoT                     31         62          3
 ------------------------------------------------------------------------------
-TOTAL                                                101        208         13
+TOTAL                                                101        202         11
 
-Operations saved: 195 (93.8%) — 16.00x overall speedup
+Operations saved: 191 (94.6%) — 18.36x encoded compression
 ```
 
 **PHASE 3 — LLM integration value.** A hypothetical cost-projection scenario, explicitly labeled as such — not a measurement against a real LLM workload. See the root README's "Illustrative" section for the caveat.

@@ -46,15 +46,17 @@ The numbers below are exact arithmetic on **sequences this project made up**,
 counted at the program level. They show the mechanism works. They are not
 measurements against real-world data and must not be read as any.
 
-101 tokens across 3 domains. 38 observations. 3 skills learned.
+101 tokens across 3 domains. 38 observations. 4 skills learned.
 
 | Metric | Value |
 |---|---|
-| Naive operations | 208 |
-| Learned operations | 13 |
-| Operations saved | 93.8% |
-| Overall speedup | 16x |
+| Naive operations | 202 |
+| Learned operations | 11 |
+| Operations saved | 94.6% |
+| Encoded compression | 18.36x |
 | Anomaly detection | 6/6 correct |
+
+The [cost model](docs/phase-8.1.md) excludes the final return and counts a call as one opcode.
 
 Reproduce it: `cd examples && cargo run --release`.
 
