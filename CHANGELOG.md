@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — Phase 8.0
+
+- Skill saves propagate serialization, write and flush failures. File saves
+  synchronize a new sibling before replacement. See [failure boundaries](docs/phase-8.0.md).
+- V1/V2 reads now reject malformed records and duplicate names as a unit.
+  Correct or restore invalid files before loading. Writers still emit V2.
+- Added `PatternShape::try_to_instructions`. Invalid shapes and incorrect
+  parameter counts no longer panic. See the report for new resource limits.
+
 ## 0.3.0
 
 Behaviour change: template learning no longer goes through `min_occurrences`.

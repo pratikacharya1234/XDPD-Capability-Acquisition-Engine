@@ -434,7 +434,12 @@ Two more found and fixed while preparing the release:
 
 ---
 
-## Appendix — VM Reference (unchanged in v0.3)
+## Appendix — VM reference
+
+The [Phase 8.0 contract](phase-8.0.md) defines the checked compilation API,
+snapshot merge rules and durability limits. Check `VM::last_error` after
+execution before using the output. The cost table describes instruction
+costs. The two generation paths still count the final return differently.
 
 | Instruction | Effect | Program-level cost |
 |---|---|---|
