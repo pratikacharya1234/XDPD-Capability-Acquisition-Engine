@@ -121,7 +121,7 @@ fn xdpd_scores(tokens: &[Token], probation: usize) -> Vec<f64> {
     }
 
     let mut scores = vec![0.0; tokens.len()];
-    for pos in 0..tokens.len() {
+    for (pos, score) in scores.iter_mut().enumerate() {
         let start = pos.saturating_sub(WINDOW / 2);
         let end = (start + WINDOW).min(tokens.len());
         if end - start < 2 {
@@ -130,7 +130,7 @@ fn xdpd_scores(tokens: &[Token], probation: usize) -> Vec<f64> {
         let ratio = learner.check_anomaly(&tokens[start..end]);
         // check_anomaly returns naive/learned: high means it compressed well.
         // Invert so that "did not compress" reads as "anomalous".
-        scores[pos] = 1.0 / ratio.max(1e-9);
+        *score = 1.0 / ratio.max(1e-9);
     }
     scores
 }
@@ -268,7 +268,10 @@ fn main() {
         std::process::exit(1);
     }
 
-    println!("XDPD numeric-stream anomaly benchmark  (xdpd {})", xdpd::VERSION);
+    println!(
+        "XDPD numeric-stream anomaly benchmark  (xdpd {})",
+        xdpd::VERSION
+    );
     println!(
         "discretization: z-normalize -> {} bands   window: {}   probation: {:.0}%",
         LEVELS,
@@ -306,7 +309,12 @@ fn main() {
         let (_, xe) = best(&xs, &series.labels, probation);
         let (_, ze) = best(&zs, &series.labels, probation);
 
-        let short: String = series.name.trim_end_matches(".csv").chars().take(40).collect();
+        let short: String = series
+            .name
+            .trim_end_matches(".csv")
+            .chars()
+            .take(40)
+            .collect();
         println!(
             "{:<42} {:>7} {:>8.3} {:>9.3}   [{}/{} vs {}/{} windows found]",
             short,

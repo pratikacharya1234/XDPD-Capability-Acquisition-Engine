@@ -9,11 +9,19 @@ Zero dependencies. Pure Rust. CPU only.
 
 ## Overview
 
-XDPD detects invariants in token streams and compiles them into executable subroutines. The subroutine table **is** the memory. One `Call` instruction executes an entire learned subroutine — atomic regardless of body size.
+XDPD detects invariants in token streams and compiles them into executable subroutines. The subroutine table **is** the memory. One `Call` encodes an invocation. Execution counts its body and returns separately.
 
 No neural networks. No weights. No gradient descent. No GPU.
 
-## Measured against established baselines
+## v0.4.0 migration
+
+Snapshot reads are strict. Limits are 16 MiB and 65,536 skills per file
+and 1,048,576 tokens per expansion. Use `PatternShape::try_to_instructions`
+for checked compilation. Encoded costs exclude the final return. Scoring
+takes a shared reference and leaves learned state unchanged. Review existing
+thresholds and [migration details](https://github.com/pratikacharya1234/XDPD-Capability-Acquisition-Engine/blob/v0.4.0/docs/v0.4.0.md).
+
+## Historical measurements against established baselines
 
 Both benchmarks download public datasets with published ground truth and run the
 incumbent tool for comparison rather than quoting its published numbers.

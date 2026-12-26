@@ -63,6 +63,14 @@ fn print_usage() {
 // Built-in analysis using real data
 // ---------------------------------------------------------------------------
 
+fn compression_ratio(raw: u64, encoded: u64) -> f64 {
+    if encoded == 0 {
+        1.0
+    } else {
+        raw as f64 / encoded as f64
+    }
+}
+
 fn run_analysis(learner: &mut Learner) {
     // -------------------------------------------------------------------
     // Domain 1: a constant run, six identical readings.
@@ -85,12 +93,7 @@ fn run_analysis(learner: &mut Learner) {
     // Domain 3: a repeat run, one pulse every five readings.
     // Framed as a sensor heartbeat to make the shape concrete. Hand-written.
     // -------------------------------------------------------------------
-    let iot_pulse = vec![
-        1, 0, 0, 0, 0,
-        1, 0, 0, 0, 0,
-        1, 0, 0, 0, 0,
-        1, 0, 0, 0, 0,
-    ];
+    let iot_pulse = vec![1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0];
     let iot_label = "Repeat run, framed as a sensor heartbeat (synthetic)";
 
     // -------------------------------------------------------------------
@@ -136,23 +139,14 @@ fn run_analysis(learner: &mut Learner) {
         ("Constant run (exact match)", latency_seq.clone()),
         ("Arithmetic run (exact match)", sp500_rally.clone()),
         ("IoT heartbeat (exact match)", iot_pulse.clone()),
-        (
-            "Latency baseline repeated 4x",
-            latency_seq.repeat(4),
-        ),
-        (
-            "S&P 500 rally repeated 3x",
-            sp500_rally.repeat(3),
-        ),
-        (
-            "Cross-domain: latency + S&P + IoT",
-            {
-                let mut c = latency_seq.clone();
-                c.extend(&sp500_rally);
-                c.extend(&iot_pulse);
-                c
-            }
-        ),
+        ("Latency baseline repeated 4x", latency_seq.repeat(4)),
+        ("S&P 500 rally repeated 3x", sp500_rally.repeat(3)),
+        ("Cross-domain: latency + S&P + IoT", {
+            let mut c = latency_seq.clone();
+            c.extend(&sp500_rally);
+            c.extend(&iot_pulse);
+            c
+        }),
     ];
 
     for (label, seq) in &test_sequences {
@@ -170,7 +164,7 @@ fn run_analysis(learner: &mut Learner) {
         );
     }
 
-    let speedup = total_naive as f64 / total_learned_ops.max(1) as f64;
+    let ratio = compression_ratio(total_naive, total_learned_ops);
     let ops_saved = total_naive.saturating_sub(total_learned_ops);
     let pct = if total_naive > 0 {
         ops_saved as f64 / total_naive as f64 * 100.0
@@ -184,8 +178,8 @@ fn run_analysis(learner: &mut Learner) {
         "TOTAL", total_tokens, total_naive, total_learned_ops
     );
     println!(
-        "\n  Operations saved: {} ({:.1}%) — {:.2}x overall speedup\n",
-        ops_saved, pct, speedup
+        "\n  Operations saved: {} ({:.1}%) — {:.2}x encoded compression\n",
+        ops_saved, pct, ratio
     );
 
     // -------------------------------------------------------------------
@@ -207,9 +201,15 @@ fn run_analysis(learner: &mut Learner) {
     let daily_repeats = (daily_queries as f64 * repeat_rate) as u64;
     let daily_tokens_saved = daily_repeats * avg_pattern_tokens;
 
-    println!("  Pattern size         : {} tokens (avg reasoning path)", avg_pattern_tokens);
+    println!(
+        "  Pattern size         : {} tokens (avg reasoning path)",
+        avg_pattern_tokens
+    );
     println!("  Daily queries        : {}", daily_queries);
-    println!("  Repeat rate          : {}% (share matching learned patterns)", (repeat_rate * 100.0) as u32);
+    println!(
+        "  Repeat rate          : {}% (share matching learned patterns)",
+        (repeat_rate * 100.0) as u32
+    );
     println!("  Daily skipped calls  : {}", daily_repeats);
     println!("  Daily tokens saved   : {}\n", daily_tokens_saved);
 
@@ -226,7 +226,11 @@ fn run_analysis(learner: &mut Learner) {
         let daily_cost = daily_tokens_saved as f64 * cost_per_1k / 1000.0;
         println!(
             "  {:20} ${:6.2}/1M tokens | Daily: ${:8.2} | Monthly: ${:8.2} | Annual: ${:8.2}",
-            model_name, cost_per_1m, daily_cost, daily_cost * 30.0, daily_cost * 365.0
+            model_name,
+            cost_per_1m,
+            daily_cost,
+            daily_cost * 30.0,
+            daily_cost * 365.0
         );
     }
     println!("\n  Mechanism: XDPD learns the token output of common reasoning");
@@ -244,12 +248,18 @@ fn run_analysis(learner: &mut Learner) {
     println!("  Sequences that deviate produce low compression — flagged as anomalies.\n");
 
     let anomaly_cases: Vec<(&str, Vec<Token>)> = vec![
-        ("Normal latency baseline (matches)", vec![45, 45, 45, 45, 45, 45]),
+        (
+            "Normal latency baseline (matches)",
+            vec![45, 45, 45, 45, 45, 45],
+        ),
         (
             "Latency spike — server under load",
             vec![45, 45, 480, 45, 45, 45],
         ),
-        ("Normal S&P 500 rally (matches)", vec![3970, 4010, 4050, 4090, 4130]),
+        (
+            "Normal S&P 500 rally (matches)",
+            vec![3970, 4010, 4050, 4090, 4130],
+        ),
         (
             "S&P 500 — sudden reversal (anomalous)",
             vec![3970, 4010, 3800, 4090, 4130],
@@ -257,7 +267,9 @@ fn run_analysis(learner: &mut Learner) {
         ("Normal IoT heartbeat (matches)", iot_pulse.clone()),
         (
             "IoT sensor — continuous noise (anomalous)",
-            vec![42, 17, 99, 3, 55, 88, 12, 44, 77, 33, 66, 22, 11, 91, 7, 50, 83, 29, 61, 38],
+            vec![
+                42, 17, 99, 3, 55, 88, 12, 44, 77, 33, 66, 22, 11, 91, 7, 50, 83, 29, 61, 38,
+            ],
         ),
     ];
 
@@ -283,13 +295,19 @@ fn run_analysis(learner: &mut Learner) {
     println!("\nPHASE 5: Learned Capability Table");
     println!("=================================\n");
     println!("  The subroutine table is the only persistent state. No raw data retained.");
-    println!("  {:<3} {:<35} {:>6} {:>8}", "#", "Skill", "Ops", "Strength");
+    println!(
+        "  {:<3} {:<35} {:>6} {:>8}",
+        "#", "Skill", "Ops", "Strength"
+    );
     println!("  {}", "-".repeat(56));
 
     for (i, skill) in learner.skills().iter().enumerate() {
         println!(
             "  {:<3} {:<35} {:>6} {:>8}",
-            i + 1, skill.name, skill.instruction_count(), skill.strength
+            i + 1,
+            skill.name,
+            skill.instruction_count(),
+            skill.strength
         );
     }
 
@@ -318,7 +336,10 @@ fn run_generalization_benchmark() {
     let mut learner = Learner::new();
     let seeds: Vec<(&str, Vec<Token>)> = vec![
         ("constant, len=6", vec![45, 45, 45, 45, 45, 45]),
-        ("arithmetic, delta=40, len=5", vec![3970, 4010, 4050, 4090, 4130]),
+        (
+            "arithmetic, delta=40, len=5",
+            vec![3970, 4010, 4050, 4090, 4130],
+        ),
         (
             "repeat, unit_len=5, count=4",
             vec![1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0],
@@ -329,26 +350,57 @@ fn run_generalization_benchmark() {
             learner.observe(seed);
         }
     }
-    println!("  Seeds trained: {} — skills compiled: {}\n", seeds.len(), learner.skill_count());
+    println!(
+        "  Seeds trained: {} — skills compiled: {}\n",
+        seeds.len(),
+        learner.skill_count()
+    );
 
     let held_out: Vec<(&str, Vec<Token>)> = vec![
         ("constant=1, len=6 (unseen value)", vec![1, 1, 1, 1, 1, 1]),
-        ("constant=99, len=6 (unseen value)", vec![99, 99, 99, 99, 99, 99]),
+        (
+            "constant=99, len=6 (unseen value)",
+            vec![99, 99, 99, 99, 99, 99],
+        ),
         ("constant=65535, len=6 (unseen value)", vec![65535; 6]),
-        ("arithmetic start=0, delta=40 (unseen start)", vec![0, 40, 80, 120, 160]),
-        ("arithmetic start=100, delta=40 (unseen start)", vec![100, 140, 180, 220, 260]),
-        ("arithmetic start=999999, delta=40 (unseen start)", vec![999999, 1000039, 1000079, 1000119, 1000159]),
-        ("repeat unit=[9,9,9,9,1] (unseen content)", vec![9, 9, 9, 9, 1, 9, 9, 9, 9, 1, 9, 9, 9, 9, 1, 9, 9, 9, 9, 1]),
-        ("repeat unit=[3,1,4,1,5] (unseen content)", vec![3, 1, 4, 1, 5, 3, 1, 4, 1, 5, 3, 1, 4, 1, 5, 3, 1, 4, 1, 5]),
+        (
+            "arithmetic start=0, delta=40 (unseen start)",
+            vec![0, 40, 80, 120, 160],
+        ),
+        (
+            "arithmetic start=100, delta=40 (unseen start)",
+            vec![100, 140, 180, 220, 260],
+        ),
+        (
+            "arithmetic start=999999, delta=40 (unseen start)",
+            vec![999999, 1000039, 1000079, 1000119, 1000159],
+        ),
+        (
+            "repeat unit=[9,9,9,9,1] (unseen content)",
+            vec![9, 9, 9, 9, 1, 9, 9, 9, 9, 1, 9, 9, 9, 9, 1, 9, 9, 9, 9, 1],
+        ),
+        (
+            "repeat unit=[3,1,4,1,5] (unseen content)",
+            vec![3, 1, 4, 1, 5, 3, 1, 4, 1, 5, 3, 1, 4, 1, 5, 3, 1, 4, 1, 5],
+        ),
     ];
 
     let control: Vec<(&str, Vec<Token>)> = vec![
-        ("arithmetic delta=7 (different shape, untrained)", vec![1, 8, 15, 22, 29]),
-        ("repeat unit_len=3, count=5 (different shape, untrained)", vec![1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3]),
+        (
+            "arithmetic delta=7 (different shape, untrained)",
+            vec![1, 8, 15, 22, 29],
+        ),
+        (
+            "repeat unit_len=3, count=5 (different shape, untrained)",
+            vec![1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3],
+        ),
         ("no structural pattern at all", vec![2, 9, 4, 1, 7]),
     ];
 
-    println!("  {:<52} {:>5} {:>6} {:<4}", "Held-out case (never observed)", "Len", "Cost", "Hit?");
+    println!(
+        "  {:<52} {:>5} {:>6} {:<4}",
+        "Held-out case (never observed)", "Len", "Cost", "Hit?"
+    );
     println!("  {}", "-".repeat(72));
     let mut hits = 0usize;
     for (label, seq) in &held_out {
@@ -357,13 +409,27 @@ fn run_generalization_benchmark() {
         if hit {
             hits += 1;
         }
-        println!("  {:<52} {:>5} {:>6} {:<4}", label, seq.len(), cost, if hit { "YES" } else { "no" });
+        println!(
+            "  {:<52} {:>5} {:>6} {:<4}",
+            label,
+            seq.len(),
+            cost,
+            if hit { "YES" } else { "no" }
+        );
     }
     let hit_rate = hits as f64 / held_out.len() as f64 * 100.0;
     println!("  {}", "-".repeat(72));
-    println!("  Skill hit-rate on unseen same-shape data: {}/{} ({:.1}%)\n", hits, held_out.len(), hit_rate);
+    println!(
+        "  Skill hit-rate on unseen same-shape data: {}/{} ({:.1}%)\n",
+        hits,
+        held_out.len(),
+        hit_rate
+    );
 
-    println!("  {:<52} {:>5} {:>6} {:<4}", "Control case (different shape — should reject)", "Len", "Cost", "Hit?");
+    println!(
+        "  {:<52} {:>5} {:>6} {:<4}",
+        "Control case (different shape — should reject)", "Len", "Cost", "Hit?"
+    );
     println!("  {}", "-".repeat(72));
     let mut false_positives = 0usize;
     for (label, seq) in &control {
@@ -372,10 +438,20 @@ fn run_generalization_benchmark() {
         if hit {
             false_positives += 1;
         }
-        println!("  {:<52} {:>5} {:>6} {:<4}", label, seq.len(), cost, if hit { "YES" } else { "no" });
+        println!(
+            "  {:<52} {:>5} {:>6} {:<4}",
+            label,
+            seq.len(),
+            cost,
+            if hit { "YES" } else { "no" }
+        );
     }
     println!("  {}", "-".repeat(72));
-    println!("  False positives on non-matching shapes: {}/{}\n", false_positives, control.len());
+    println!(
+        "  False positives on non-matching shapes: {}/{}\n",
+        false_positives,
+        control.len()
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -398,7 +474,10 @@ fn process_file(learner: &mut Learner, path: &Path) {
     for line in reader.lines() {
         let line = match line {
             Ok(l) => l,
-            Err(_) => { errors += 1; continue; }
+            Err(_) => {
+                errors += 1;
+                continue;
+            }
         };
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -443,15 +522,22 @@ fn process_file(learner: &mut Learner, path: &Path) {
         total_learned += learned;
     }
 
-    let speedup = total_naive as f64 / total_learned.max(1) as f64;
+    let ratio = compression_ratio(total_naive, total_learned);
     let saved = total_naive.saturating_sub(total_learned);
 
     println!("Compression Results:");
     println!("  Naive ops     : {}", total_naive);
     println!("  Learned ops   : {}", total_learned);
-    println!("  Saved         : {} ({:.1}%)", saved,
-        if total_naive > 0 { saved as f64 / total_naive as f64 * 100.0 } else { 0.0 });
-    println!("  Speedup       : {:.2}x\n", speedup);
+    println!(
+        "  Saved         : {} ({:.1}%)",
+        saved,
+        if total_naive > 0 {
+            saved as f64 / total_naive as f64 * 100.0
+        } else {
+            0.0
+        }
+    );
+    println!("  Compression   : {:.2}x\n", ratio);
 
     let threshold = 1.2;
     let mut anomalies = 0u64;
@@ -461,5 +547,9 @@ fn process_file(learner: &mut Learner, path: &Path) {
         }
     }
     println!("Anomaly Detection (threshold {:.2}x):", threshold);
-    println!("  {}/{} sequences flagged as anomalous", anomalies, sequences.len());
+    println!(
+        "  {}/{} sequences flagged as anomalous",
+        anomalies,
+        sequences.len()
+    );
 }

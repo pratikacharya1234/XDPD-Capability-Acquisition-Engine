@@ -22,7 +22,24 @@ Observation Stream -> Pattern Detection -> Subroutine Compilation -> DP Composit
 
 Starts with 5 primitives: `Load`, `Output`, `Seq`, `Call`, `Ret`. All other capabilities are learned.
 
-## Measured on real data
+## v0.4.0 verification
+
+[Release notes and compatibility changes](docs/v0.4.0.md) cover strict
+snapshot loading, checked expansion, read-only scoring and deterministic ties.
+
+All 69 Phase 8.1 tests and one additional release regression pass. An independent
+solver checked 64 skill subsets and every binary input of length 0–6 against
+both composition paths. Across **16,256 comparisons** we observed zero
+optimal-cost mismatches and zero reconstruction failures.
+
+On an AMD Ryzen 7 8840HS (Linux x86-64), local median scoring latency
+was 33.489 µs in Phase 8.0 and 18.307 µs in Phase 8.1. The release-mode
+probe used 32 arithmetic skills, 128 tokens and three processes per revision,
+each with one warmup and 11 measured batches of 500 operations. These are
+medians of process medians under uncontrolled scheduling. The probe covers
+the scan path only. See [methodology and ranges](docs/phase-8.1.md).
+
+## Historical benchmarks on real data
 
 Read this before the demo numbers below it.
 
@@ -46,15 +63,17 @@ The numbers below are exact arithmetic on **sequences this project made up**,
 counted at the program level. They show the mechanism works. They are not
 measurements against real-world data and must not be read as any.
 
-101 tokens across 3 domains. 38 observations. 3 skills learned.
+101 tokens across 3 domains. 38 observations. 4 skills learned.
 
 | Metric | Value |
 |---|---|
-| Naive operations | 208 |
-| Learned operations | 13 |
-| Operations saved | 93.8% |
-| Overall speedup | 16x |
+| Naive operations | 202 |
+| Learned operations | 11 |
+| Operations saved | 94.6% |
+| Encoded compression | 18.36x |
 | Anomaly detection | 6/6 correct |
+
+The [cost model](docs/phase-8.1.md) excludes the final return and counts a call as one opcode.
 
 Reproduce it: `cd examples && cargo run --release`.
 

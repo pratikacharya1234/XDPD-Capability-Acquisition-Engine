@@ -56,7 +56,11 @@ impl Gateway {
             uptime_secs: self.start_time.elapsed().as_secs(),
             total_requests: total,
             cache_hits: hits,
-            hit_rate: if total > 0 { hits as f64 / total as f64 * 100.0 } else { 0.0 },
+            hit_rate: if total > 0 {
+                hits as f64 / total as f64 * 100.0
+            } else {
+                0.0
+            },
             tokens_saved: saved,
             skills_learned: skills as u64,
         }
@@ -112,8 +116,7 @@ fn main() {
         .unwrap_or(8080);
 
     let gateway = std::sync::Arc::new(Gateway::new());
-    let listener = TcpListener::bind(format!("127.0.0.1:{}", port))
-        .expect("Failed to bind port");
+    let listener = TcpListener::bind(format!("127.0.0.1:{}", port)).expect("Failed to bind port");
 
     println!("XDPD Gateway v{}", xdpd::VERSION);
     println!("Listening on http://127.0.0.1:{}", port);
@@ -135,16 +138,18 @@ fn main() {
 }
 
 fn handle(stream: TcpStream, gw: &Gateway) {
-    let mut reader = BufReader::new(stream.try_clone().unwrap_or_else(|_| {
-        panic!("cannot clone stream")
-    }));
+    let mut reader = BufReader::new(
+        stream
+            .try_clone()
+            .unwrap_or_else(|_| panic!("cannot clone stream")),
+    );
 
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).is_err() {
         return;
     }
 
-    let parts: Vec<&str> = request_line.trim().split_whitespace().collect();
+    let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 {
         return;
     }
@@ -161,11 +166,8 @@ fn handle(stream: TcpStream, gw: &Gateway) {
             break;
         }
         let lower = line.trim().to_lowercase();
-        if lower.starts_with("content-length:") {
-            content_length = lower["content-length:".len()..]
-                .trim()
-                .parse()
-                .unwrap_or(0);
+        if let Some(value) = lower.strip_prefix("content-length:") {
+            content_length = value.trim().parse().unwrap_or(0);
         }
     }
 
@@ -174,8 +176,13 @@ fn handle(stream: TcpStream, gw: &Gateway) {
             let s = gw.stats();
             let body = format!(
                 r#"{{"uptime_secs":{},"total_requests":{},"cache_hits":{},"hit_rate_pct":{:.1},"tokens_saved":{},"skills_learned":{},"engine":"xdpd-gateway","version":"{}"}}"#,
-                s.uptime_secs, s.total_requests, s.cache_hits,
-                s.hit_rate, s.tokens_saved, s.skills_learned, xdpd::VERSION
+                s.uptime_secs,
+                s.total_requests,
+                s.cache_hits,
+                s.hit_rate,
+                s.tokens_saved,
+                s.skills_learned,
+                xdpd::VERSION
             );
             respond(stream, 200, &body);
         }
@@ -189,7 +196,11 @@ fn handle(stream: TcpStream, gw: &Gateway) {
                 .iter()
                 .map(|s| format!(r#""name":"{}","ops":{}"#, s.name, s.instruction_count()))
                 .collect();
-            let body = format!(r#"{{"count":{},"skills":[{{{}}}]}}"#, skills.len(), skills.join("},{"));
+            let body = format!(
+                r#"{{"count":{},"skills":[{{{}}}]}}"#,
+                skills.len(),
+                skills.join("},{")
+            );
             respond(stream, 200, &body);
         }
         ("POST", "/v1/chat/completions") => {

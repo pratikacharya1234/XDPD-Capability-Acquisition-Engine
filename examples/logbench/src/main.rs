@@ -245,10 +245,7 @@ fn main() {
     }
 
     // --- accuracy ---------------------------------------------------------
-    let predicted: Vec<Option<&str>> = tokenized
-        .iter()
-        .map(|t| assign(&templates, t))
-        .collect();
+    let predicted: Vec<Option<&str>> = tokenized.iter().map(|t| assign(&templates, t)).collect();
     let (ga, pred_clusters) = grouping_accuracy(&predicted, &truth);
 
     // --- compression ------------------------------------------------------
@@ -263,7 +260,11 @@ fn main() {
 
     println!();
     println!("--- results (program-level ops, measured on real data) ---");
-    println!("lines claimed by a template: {} / {}", claimed, tokenized.len());
+    println!(
+        "lines claimed by a template: {} / {}",
+        claimed,
+        tokenized.len()
+    );
     println!("predicted clusters:          {}", pred_clusters);
     println!("grouping accuracy (GA):      {:.1}%", ga * 100.0);
     println!("naive ops:                   {}", naive_ops);
@@ -286,8 +287,8 @@ fn main() {
 
     if env::var("XDPD_DIAG").is_ok() {
         println!("\n--- diagnosis: predicted vs true ---");
-        let mut per_true: HashMap<&str, (usize, HashMap<&str, usize>, HashSet<usize>)> =
-            HashMap::new();
+        type GroupStats<'a> = (usize, HashMap<&'a str, usize>, HashSet<usize>);
+        let mut per_true: HashMap<&str, GroupStats> = HashMap::new();
         for (i, t) in truth.iter().enumerate() {
             let e = per_true.entry(t.as_str()).or_default();
             e.0 += 1;

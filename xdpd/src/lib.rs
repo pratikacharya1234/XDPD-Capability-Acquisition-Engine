@@ -116,28 +116,52 @@ pub enum Pattern {
     /// All tokens equal: [x, x, x, ...]
     Constant { value: Token, len: usize },
     /// Arithmetic progression: [start, start+delta, start+2*delta, ...]
-    Arithmetic { start: Token, delta: i32, len: usize },
+    Arithmetic {
+        start: Token,
+        delta: i32,
+        len: usize,
+    },
     /// Repeated unit: [A,B, A,B, A,B, ...]
     Repeat { unit: Vec<Token>, count: usize },
 }
 
+// Bound a single expansion, including instructions materialized for repeats.
+const MAX_SPAN: usize = 1 << 20;
+
 impl Pattern {
     /// Generate the token sequence described by this pattern.
+    /// Invalid or oversized patterns return an empty vector.
     pub fn generate(&self) -> Vec<Token> {
+        if self.shape().span_len() == 0 {
+            return Vec::new();
+        }
         match self {
             Pattern::Constant { value, len } => vec![*value; *len],
             Pattern::Arithmetic { start, delta, len } => {
                 let mut v = *start;
-                (0..*len).map(|_| { let out = v; v = token_step(v, *delta); out }).collect()
+                (0..*len)
+                    .map(|_| {
+                        let out = v;
+                        v = token_step(v, *delta);
+                        out
+                    })
+                    .collect()
             }
-            Pattern::Repeat { unit, count } => {
-                unit.iter().copied().cycle().take(unit.len() * *count).collect()
-            }
+            Pattern::Repeat { unit, count } => unit
+                .iter()
+                .copied()
+                .cycle()
+                .take(unit.len() * *count)
+                .collect(),
         }
     }
 
     /// Compile the pattern into VM instructions.
+    /// Invalid or oversized patterns return an empty vector.
     pub fn to_instructions(&self) -> Vec<Instr> {
+        if self.shape().span_len() == 0 {
+            return Vec::new();
+        }
         match self {
             Pattern::Constant { value, len } => {
                 vec![Instr::Seq(*value, 0, *len), Instr::Ret]
@@ -159,12 +183,15 @@ impl Pattern {
         }
     }
 
-    /// Complexity score: lower is more compressed.
+    /// Encoded body opcodes excluding the terminal Ret. Saturates on overflow.
     pub fn complexity(&self) -> usize {
         match self {
             Pattern::Constant { .. } => 1,
             Pattern::Arithmetic { .. } => 1,
-            Pattern::Repeat { unit, count } => unit.len() * 2 * count + 1,
+            Pattern::Repeat { unit, count } => unit
+                .len()
+                .saturating_mul(*count)
+                .saturating_mul(LITERAL_COST as usize),
         }
     }
 
@@ -182,12 +209,14 @@ impl Pattern {
     pub fn shape(&self) -> PatternShape {
         match self {
             Pattern::Constant { len, .. } => PatternShape::Constant { len: *len },
-            Pattern::Arithmetic { delta, len, .. } => {
-                PatternShape::Arithmetic { delta: *delta, len: *len }
-            }
-            Pattern::Repeat { unit, count } => {
-                PatternShape::Repeat { unit_len: unit.len(), count: *count }
-            }
+            Pattern::Arithmetic { delta, len, .. } => PatternShape::Arithmetic {
+                delta: *delta,
+                len: *len,
+            },
+            Pattern::Repeat { unit, count } => PatternShape::Repeat {
+                unit_len: unit.len(),
+                count: *count,
+            },
         }
     }
 
@@ -248,9 +277,17 @@ impl Slot {
 /// not just the specific instance it was compiled from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatternShape {
-    Constant { len: usize },
-    Arithmetic { delta: i32, len: usize },
-    Repeat { unit_len: usize, count: usize },
+    Constant {
+        len: usize,
+    },
+    Arithmetic {
+        delta: i32,
+        len: usize,
+    },
+    Repeat {
+        unit_len: usize,
+        count: usize,
+    },
     /// The general case: a sequence of fixed, variable, and run slots.
     /// The three variants above are fast paths for shapes it could also
     /// express, kept because they encode more compactly and match faster.
@@ -258,18 +295,37 @@ pub enum PatternShape {
 }
 
 impl PatternShape {
-    /// Number of tokens a match against this shape spans.
+    /// Zero indicates an invalid shape or a span exceeding 1,048,576 tokens.
     pub fn span_len(&self) -> usize {
-        match self {
-            PatternShape::Constant { len } => *len,
-            PatternShape::Arithmetic { len, .. } => *len,
-            PatternShape::Repeat { unit_len, count } => unit_len * count,
-            PatternShape::Template(slots) => slots.iter().map(Slot::span).sum(),
+        let span = match self {
+            Self::Constant { len } => *len,
+            Self::Arithmetic { len, .. } if *len >= 2 => *len,
+            Self::Arithmetic { .. } => 0,
+            Self::Repeat { unit_len, count } => unit_len.checked_mul(*count).unwrap_or(0),
+            Self::Template(slots) => slots
+                .iter()
+                .try_fold(0usize, |sum, slot| {
+                    let n = slot.span();
+                    if n == 0 {
+                        None
+                    } else {
+                        sum.checked_add(n)
+                    }
+                })
+                .unwrap_or(0),
+        };
+        if span > MAX_SPAN {
+            0
+        } else {
+            span
         }
     }
 
-    /// Number of instructions the compiled body would contain.
+    /// Compiled body length, or zero for invalid shapes.
     pub fn instruction_count(&self) -> usize {
+        if self.span_len() == 0 {
+            return 0;
+        }
         match self {
             PatternShape::Constant { .. } => 2,
             PatternShape::Arithmetic { .. } => 2,
@@ -300,30 +356,18 @@ impl PatternShape {
     /// Check whether `slice` structurally fits this shape. On success,
     /// returns the params needed to regenerate `slice` from this shape.
     pub fn matches(&self, slice: &[Token]) -> Option<Vec<Token>> {
+        if slice.is_empty() || slice.len() != self.span_len() {
+            return None;
+        }
         match self {
-            PatternShape::Constant { len } => {
-                if slice.len() != *len {
-                    return None;
-                }
+            PatternShape::Constant { .. } => {
                 slice.iter().all(|&t| t == slice[0]).then(|| vec![slice[0]])
             }
-            PatternShape::Arithmetic { delta, len } => {
-                if slice.len() != *len {
-                    return None;
-                }
-                // `len < 2` would also have indexed slice[1] out of bounds.
-                if *len < 2 {
-                    return None;
-                }
-                slice
-                    .windows(2)
-                    .all(|w| token_delta(w[0], w[1]) == Some(*delta))
-                    .then(|| vec![slice[0]])
-            }
-            PatternShape::Repeat { unit_len, count } => {
-                if slice.len() != unit_len * count {
-                    return None;
-                }
+            PatternShape::Arithmetic { delta, .. } => slice
+                .windows(2)
+                .all(|w| token_delta(w[0], w[1]) == Some(*delta))
+                .then(|| vec![slice[0]]),
+            PatternShape::Repeat { unit_len, .. } => {
                 let unit = &slice[0..*unit_len];
                 slice
                     .chunks(*unit_len)
@@ -331,12 +375,6 @@ impl PatternShape {
                     .then(|| unit.to_vec())
             }
             PatternShape::Template(slots) => {
-                // A zero-span shape would be a skill that consumes no input.
-                // `compose` would never make progress with it; refuse it here
-                // rather than let Phase 4 accidentally construct one.
-                if slots.is_empty() || slice.len() != self.span_len() {
-                    return None;
-                }
                 let mut params = Vec::with_capacity(self.param_count());
                 let mut at = 0;
                 for slot in slots {
@@ -351,7 +389,10 @@ impl PatternShape {
                         Slot::Var => params.push(slice[at]),
                         Slot::Run { delta, len } => {
                             let run = &slice[at..at + len];
-                            if !run.windows(2).all(|w| token_delta(w[0], w[1]) == Some(*delta)) {
+                            if !run
+                                .windows(2)
+                                .all(|w| token_delta(w[0], w[1]) == Some(*delta))
+                            {
                                 return None;
                             }
                             params.push(run[0]);
@@ -365,7 +406,23 @@ impl PatternShape {
     }
 
     /// Compile instructions for this shape, bound to the given params.
+    /// Returns an empty body on invalid input. Prefer the checked variant.
     pub fn to_instructions(&self, params: &[Token]) -> Vec<Instr> {
+        self.try_to_instructions(params).unwrap_or_default()
+    }
+
+    /// Validate shape and exact positional arity before indexing or allocating.
+    pub fn try_to_instructions(&self, params: &[Token]) -> Result<Vec<Instr>, &'static str> {
+        if self.span_len() == 0 {
+            return Err("invalid skill shape");
+        }
+        if params.len() != self.param_count() {
+            return Err("wrong skill parameter count");
+        }
+        Ok(self.compile_body(params))
+    }
+
+    fn compile_body(&self, params: &[Token]) -> Vec<Instr> {
         match self {
             PatternShape::Constant { len } => {
                 vec![Instr::Seq(params[0], 0, *len), Instr::Ret]
@@ -474,7 +531,7 @@ impl VM {
         }
         let instr = self.program[self.pc].clone();
         self.pc += 1;
-        self.instr_count += 1;
+        self.instr_count = self.instr_count.saturating_add(1);
 
         match instr {
             Instr::Load(v) => {
@@ -484,6 +541,10 @@ impl VM {
                 self.output.push(self.reg);
             }
             Instr::Seq(start, delta, len) => {
+                if len == 0 || len > MAX_SPAN {
+                    self.last_error = Some("invalid sequence length".into());
+                    return false;
+                }
                 let mut v = start;
                 for _ in 0..len {
                     self.output.push(v);
@@ -493,18 +554,27 @@ impl VM {
             Instr::Call(name, params) => {
                 const MAX_CALL_DEPTH: u32 = 64;
                 if self.call_depth >= MAX_CALL_DEPTH {
-                    self.last_error = Some(format!("call depth limit ({}) exceeded", MAX_CALL_DEPTH));
+                    self.last_error =
+                        Some(format!("call depth limit ({}) exceeded", MAX_CALL_DEPTH));
                     return false;
                 }
                 // Record the use and reinforce before running, then drop the
                 // borrow so the recursive step below can take `self` again.
                 let body = self.subroutines.get_mut(&name).map(|skill| {
+                    let body = skill.shape.try_to_instructions(&params)?;
                     skill.uses = skill.uses.saturating_add(1);
-                    skill.strength = skill.strength.saturating_add(STRENGTH_ON_USE).min(STRENGTH_MAX);
-                    skill.shape.to_instructions(&params)
+                    skill.strength = skill
+                        .strength
+                        .saturating_add(STRENGTH_ON_USE)
+                        .min(STRENGTH_MAX);
+                    Ok::<_, &str>(body)
                 });
                 match body {
-                    Some(body) => {
+                    Some(Err(reason)) => {
+                        self.last_error = Some(format!("{name}: {reason}"));
+                        return false;
+                    }
+                    Some(Ok(body)) => {
                         self.call_stack.push(self.pc);
                         self.call_depth += 1;
                         let saved = std::mem::replace(&mut self.program, body);
@@ -572,7 +642,7 @@ impl VM {
     /// Return all skills sorted by strength (strongest first).
     pub fn skills(&self) -> Vec<&Skill> {
         let mut skills: Vec<_> = self.subroutines.values().collect();
-        skills.sort_by_key(|s| -s.strength);
+        skills.sort_by_key(|s| (std::cmp::Reverse(s.strength), &s.name));
         skills
     }
 
@@ -604,8 +674,8 @@ impl Default for VM {
 // Persistence — save/load the subroutine table
 // ---------------------------------------------------------------------------
 //
-// The subroutine table is the only memory in the system, so it's the only
-// thing that needs to survive a process restart. Serialized as plain text,
+// Only the skill library is persisted. Learner working state is excluded.
+// Serialized as plain text,
 // one skill per line — no external dependencies, consistent with the crate's
 // zero-dependency design.
 
@@ -660,7 +730,7 @@ impl PatternShape {
 
     fn decode(s: &str) -> Option<PatternShape> {
         let mut parts = s.split(':');
-        match parts.next()? {
+        let shape = match parts.next()? {
             "const" => Some(PatternShape::Constant {
                 len: parts.next()?.parse().ok()?,
             }),
@@ -674,7 +744,7 @@ impl PatternShape {
             }),
             "tmpl" => {
                 let body = parts.next()?;
-                if body.is_empty() {
+                if body.is_empty() || body.split(',').take(MAX_SPAN + 1).count() > MAX_SPAN {
                     return None;
                 }
                 // Every slot must decode. A partial template would match
@@ -683,7 +753,8 @@ impl PatternShape {
                 Some(PatternShape::Template(slots?))
             }
             _ => None,
-        }
+        }?;
+        (parts.next().is_none() && shape.span_len() != 0).then_some(shape)
     }
 }
 
@@ -706,6 +777,13 @@ impl Skill {
         let strength = f.next()?.parse().ok()?;
         let uses = f.next()?.parse().ok()?;
         let signature = f.next()?.to_string();
+        if name.is_empty()
+            || line.contains('\r')
+            || signature.contains('\t')
+            || !(0..=STRENGTH_MAX).contains(&strength)
+        {
+            return None;
+        }
         Some(Skill {
             name,
             shape,
@@ -716,55 +794,9 @@ impl Skill {
     }
 }
 
+mod snapshot;
+
 impl VM {
-    /// Serialize the subroutine table to a writer.
-    pub fn save_skills<W: std::io::Write>(&self, mut w: W) -> std::io::Result<()> {
-        writeln!(w, "{}", SKILLS_FORMAT_VERSION)?;
-        for skill in self.subroutines.values() {
-            writeln!(w, "{}", skill.encode_line())?;
-        }
-        Ok(())
-    }
-
-    /// Save the subroutine table to a file.
-    pub fn save_skills_to_file(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
-        let file = std::fs::File::create(path)?;
-        self.save_skills(std::io::BufWriter::new(file))
-    }
-
-    /// Load skills from a reader, merging them into the current subroutine
-    /// table (existing skills with the same name are overwritten). Returns
-    /// the number of skills loaded. Lines that fail to parse are skipped.
-    pub fn load_skills<R: std::io::Read>(&mut self, r: R) -> std::io::Result<usize> {
-        use std::io::BufRead;
-        let mut lines = std::io::BufReader::new(r).lines();
-
-        match lines.next() {
-            Some(Ok(header)) if SKILLS_FORMAT_ACCEPTED.contains(&header.as_str()) => {}
-            Some(Ok(_)) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "unrecognized skills file format",
-                ));
-            }
-            Some(Err(e)) => return Err(e),
-            None => return Ok(0),
-        }
-
-        let mut count = 0;
-        for line in lines {
-            let line = line?;
-            if line.is_empty() {
-                continue;
-            }
-            if let Some(skill) = Skill::decode_line(&line) {
-                self.subroutines.insert(skill.name.clone(), skill);
-                count += 1;
-            }
-        }
-        Ok(count)
-    }
-
     /// Load skills from a file, merging them into the current subroutine table.
     pub fn load_skills_from_file(
         &mut self,
@@ -780,30 +812,41 @@ impl VM {
 // ---------------------------------------------------------------------------
 
 /// Detect invariants in a token sequence.
-/// Returns `None` if no structural pattern is found.
+/// Returns `None` for inputs over 1,048,576 tokens or without a pattern.
 pub fn detect_pattern(seq: &[Token]) -> Option<Pattern> {
     let n = seq.len();
-    if n < 2 {
+    if !(2..=MAX_SPAN).contains(&n) {
         return None;
     }
 
     // Constant: all tokens identical
     if seq.iter().all(|&t| t == seq[0]) {
-        return Some(Pattern::Constant { value: seq[0], len: n });
+        return Some(Pattern::Constant {
+            value: seq[0],
+            len: n,
+        });
     }
 
     // Arithmetic: constant difference between consecutive tokens
     if n >= 3 {
         if let Some(delta) = token_delta(seq[0], seq[1]) {
-            if delta != 0 && seq.windows(2).all(|w| token_delta(w[0], w[1]) == Some(delta)) {
-                return Some(Pattern::Arithmetic { start: seq[0], delta, len: n });
+            if delta != 0
+                && seq
+                    .windows(2)
+                    .all(|w| token_delta(w[0], w[1]) == Some(delta))
+            {
+                return Some(Pattern::Arithmetic {
+                    start: seq[0],
+                    delta,
+                    len: n,
+                });
             }
         }
     }
 
     // Repeat: sequence divides evenly into identical chunks
     for unit_len in 1..=n / 2 {
-        if n % unit_len == 0 {
+        if n.is_multiple_of(unit_len) {
             let unit = &seq[0..unit_len];
             if seq.chunks(unit_len).all(|chunk| chunk == unit) {
                 return Some(Pattern::Repeat {
@@ -831,7 +874,7 @@ pub fn detect_pattern(seq: &[Token]) -> Option<Pattern> {
 ///
 /// Runs are maximal and non-overlapping: the longest run at each position wins,
 /// and scanning resumes after it. Without that, one long run would also emit
-/// every shorter run inside itself.
+/// every shorter run inside itself. Runs over 1,048,576 tokens are skipped.
 pub fn scan_runs(seq: &[Token], min_run: usize) -> Vec<Pattern> {
     let mut out = Vec::new();
     let n = seq.len();
@@ -853,7 +896,9 @@ pub fn scan_runs(seq: &[Token], min_run: usize) -> Vec<Pattern> {
             j += 1;
         }
         let len = j - i + 1;
-        if len >= min_run {
+        if len > MAX_SPAN {
+            i = j + 1;
+        } else if len >= min_run {
             out.push(if delta == 0 {
                 Pattern::Constant { value: seq[i], len }
             } else {
@@ -892,8 +937,9 @@ pub fn scan_runs(seq: &[Token], min_run: usize) -> Vec<Pattern> {
 /// `Learner::observe` keeps one only when no structural shape already describes
 /// the sequence, so `[7,7,7,7]` still compiles a constant run rather than a
 /// redundant four-slot literal. Use [`PatternShape::is_literal_template`].
+/// Records over 1,048,576 tokens cannot form an expandable template.
 pub fn align_template(a: &[Token], b: &[Token]) -> Option<PatternShape> {
-    if a.len() != b.len() || a.is_empty() {
+    if a.len() != b.len() || a.is_empty() || a.len() > MAX_SPAN {
         return None;
     }
     let slots: Vec<Slot> = a
@@ -1026,13 +1072,25 @@ impl Present {
     }
 }
 
-/// Compose a minimal-instruction program to produce the target sequence
-/// using the available skills. Uses dynamic programming: for each position
-/// in the target, it selects the cheapest option — either naive byte-by-byte
-/// emission (2 ops per token) or calling a learned skill (1 Call + body).
-pub fn compose(
+// Top-level encoded opcodes. The common terminal Ret is framing.
+const CALL_COST: u64 = 1;
+const LITERAL_COST: u64 = 2;
+
+fn raw_cost(tokens: usize) -> u64 {
+    (tokens as u64).saturating_mul(LITERAL_COST)
+}
+
+/// Minimize encoded opcode count. Load + Output costs two per literal,
+/// Call costs one including its operands. Excludes the final Ret and bodies.
+/// Equal costs prefer the earliest last step, then the smallest skill key.
+pub fn compose(skills: &HashMap<String, Skill>, target: &[Token]) -> (Vec<Instr>, u64) {
+    compose_with_index(skills, target, skills.len() >= 256)
+}
+
+fn compose_with_index(
     skills: &HashMap<String, Skill>,
     target: &[Token],
+    use_index: bool,
 ) -> (Vec<Instr>, u64) {
     let n = target.len();
     if n == 0 {
@@ -1048,12 +1106,6 @@ pub fn compose(
     // dependent on HashMap iteration order.
     let mut entries: Vec<(&String, &Skill)> = skills.iter().collect();
     entries.sort_by(|a, b| a.0.cmp(b.0));
-
-    // Below this, scanning every skill beats building and probing an index.
-    // Measured on a 512-token target: at 100 skills the scan is roughly twice
-    // as fast, by 1000 the index is five times faster.
-    const INDEX_THRESHOLD: usize = 256;
-    let use_index = entries.len() >= INDEX_THRESHOLD;
 
     let mut index: HashMap<MatchKey, Vec<usize>> = HashMap::new();
     let mut spans: Vec<usize> = Vec::new();
@@ -1072,11 +1124,19 @@ pub fn compose(
     spans.sort_unstable();
     spans.dedup();
 
-    // Pair each span with its proper divisors, for probing Repeat shapes.
+    // Include the span itself for valid single-copy Repeat shapes.
     // A Vec rather than a HashMap so the hot loop indexes instead of hashing.
     let spans: Vec<(usize, Vec<usize>)> = spans
         .into_iter()
-        .map(|len| (len, (1..=len / 2).filter(|u| len % u == 0).collect()))
+        .map(|len| {
+            (
+                len,
+                (1..=len / 2)
+                    .filter(|u| len % u == 0)
+                    .chain([len])
+                    .collect(),
+            )
+        })
         .collect();
     let mut keys: Vec<MatchKey> = Vec::with_capacity(32);
 
@@ -1092,8 +1152,10 @@ pub fn compose(
         }
 
         // Naive: emit one token (2 ops: Load + Output)
-        if dp[i] + 2 < dp[i + 1] {
-            dp[i + 1] = dp[i] + 2;
+        let literal = dp[i].saturating_add(LITERAL_COST);
+        let call = dp[i].saturating_add(CALL_COST);
+        if literal < dp[i + 1] {
+            dp[i + 1] = literal;
             choice[i + 1] = Some((i, None));
         }
 
@@ -1105,11 +1167,11 @@ pub fn compose(
             // cover a given span wins, matching the indexed path's behaviour.
             for (idx, (_, skill)) in entries.iter().enumerate() {
                 let span = skill.shape.span_len();
-                if span == 0 || i + span > n || dp[i] + 1 >= dp[i + span] {
+                if span == 0 || i + span > n || call >= dp[i + span] {
                     continue;
                 }
                 if let Some(params) = skill.shape.matches(&target[i..i + span]) {
-                    dp[i + span] = dp[i] + 1;
+                    dp[i + span] = call;
                     choice[i + span] = Some((i, Some((idx, params))));
                 }
             }
@@ -1121,24 +1183,29 @@ pub fn compose(
             if i + span > n {
                 break; // spans are sorted, so nothing longer fits either
             }
-            if dp[i] + 1 >= dp[i + span] {
+            if call >= dp[i + span] {
                 continue; // cannot improve; skip the match attempt entirely
             }
             let slice = &target[i..i + span];
             let mut hit = None;
             fill_probe_keys(&mut keys, slice, span, divisors, &present);
-            'probe: for key in keys.iter() {
+            for key in &keys {
                 if let Some(candidates) = index.get(key) {
                     for &idx in candidates {
+                        // Buckets are name-sorted. Compare winners across
+                        // key families instead of preferring probe order.
+                        if hit.as_ref().is_some_and(|(best, _)| idx >= *best) {
+                            break;
+                        }
                         if let Some(params) = entries[idx].1.shape.matches(slice) {
                             hit = Some((idx, params));
-                            break 'probe;
+                            break;
                         }
                     }
                 }
             }
             if let Some((idx, params)) = hit {
-                dp[i + span] = dp[i] + 1;
+                dp[i + span] = call;
                 choice[i + span] = Some((i, Some((idx, params))));
             }
         }
@@ -1231,7 +1298,6 @@ const STRENGTH_MAX: i32 = 100;
 /// How many fixed positions one record may turn variable. Bounds how fast a
 /// skeleton can generalize, which is what keeps a different record type from
 /// dissolving it in a single step.
-
 const WIDEN_NUM: usize = 1;
 const WIDEN_DEN: usize = 4;
 /// At or below this, a skill is forgotten.
@@ -1341,7 +1407,7 @@ impl Learner {
     fn decay(&mut self) {
         let mut doomed = Vec::new();
         for (name, skill) in self.vm.subroutines_mut() {
-            skill.strength -= DECAY_AMOUNT;
+            skill.strength = skill.strength.saturating_sub(DECAY_AMOUNT);
             if skill.strength <= STRENGTH_FLOOR {
                 doomed.push(name.clone());
             }
@@ -1427,7 +1493,10 @@ impl Learner {
             if contradictions * WIDEN_DEN > seq.len() * WIDEN_NUM {
                 continue;
             }
-            if best.as_ref().is_some_and(|b| hits <= b.1) {
+            if best
+                .as_ref()
+                .is_some_and(|b| hits < b.1 || (hits == b.1 && skill.name >= b.0))
+            {
                 continue;
             }
             let merged = slots
@@ -1477,8 +1546,9 @@ impl Learner {
         true
     }
 
+    /// Records outside 2..=1,048,576 tokens are ignored.
     pub fn observe(&mut self, sequence: &[Token]) -> Vec<String> {
-        if sequence.len() < 2 {
+        if sequence.len() < 2 || sequence.len() > MAX_SPAN {
             return Vec::new();
         }
 
@@ -1554,7 +1624,10 @@ impl Learner {
         // too much, then alignment pairs it with a neighbour of the type it is
         // contaminating and merges the result straight back in through the side
         // door. Records join skeletons in exactly one place, under one rule.
-        for shape in aligned.into_iter().take(if absorbed { 0 } else { usize::MAX }) {
+        for shape in aligned
+            .into_iter()
+            .take(if absorbed { 0 } else { usize::MAX })
+        {
             let sig = shape.encode();
             if self.learned_signatures.insert(sig.clone()) {
                 let name = format!("skill_{}", sig);
@@ -1598,8 +1671,8 @@ impl Learner {
         }
         self.window.push_back(sigs);
 
-        self.ticks += 1;
-        if self.ticks % DECAY_INTERVAL == 0 {
+        self.ticks = self.ticks.wrapping_add(1);
+        if self.ticks.is_multiple_of(DECAY_INTERVAL) {
             self.decay();
         }
         self.enforce_cap();
@@ -1652,7 +1725,7 @@ impl Learner {
     }
 
     /// Returns (output_tokens, program_level_instruction_count).
-    /// Program level: 1 Call = 1 instruction regardless of body size.
+    /// See [compose] for encoded cost. Execution still reinforces calls.
     pub fn generate(&mut self, target: &[Token], use_learned: bool) -> (Vec<Token>, u64) {
         self.vm.reset();
 
@@ -1670,22 +1743,21 @@ impl Learner {
         prog.push(Instr::Ret);
         self.vm.load_program(prog);
         self.vm.run();
-        (self.vm.output().to_vec(), self.vm.instruction_count())
+        (self.vm.output().to_vec(), raw_cost(target.len()))
     }
 
-    /// Check whether a sequence matches any learned pattern.
-    /// Returns a compression ratio. Values near 1.0 indicate the sequence
-    /// does not match learned patterns — useful for anomaly detection.
-    pub fn check_anomaly(&mut self, sequence: &[Token]) -> f64 {
-        let (_, naive) = self.generate(sequence, false);
-        let (_, learned) = self.generate(sequence, true);
-        if learned == 0 {
+    /// Raw / optimal encoded cost. Empty input scores 1.0.
+    /// This only plans a program. It never executes or reinforces skills.
+    pub fn check_anomaly(&self, sequence: &[Token]) -> f64 {
+        if sequence.is_empty() || self.vm.subroutines().is_empty() {
             return 1.0;
         }
-        naive as f64 / learned as f64
+        let (_, cost) = compose(self.vm.subroutines(), sequence);
+        // Every step consumes at least one token and costs at least one op.
+        raw_cost(sequence.len()) as f64 / cost as f64
     }
 
-    /// Return the number of learned skills.
+    /// Number of learned skills.
     pub fn skill_count(&self) -> usize {
         self.vm.skill_count()
     }
@@ -1717,9 +1789,21 @@ impl Learner {
     /// `learned_signatures` is rebuilt from the loaded skills so they won't
     /// be recompiled from scratch on the next matching observation.
     pub fn load_from_file(&mut self, path: impl AsRef<std::path::Path>) -> std::io::Result<usize> {
-        let count = self.vm.load_skills_from_file(path)?;
-        let sigs: Vec<String> = self.vm.skills().into_iter().map(|s| s.signature.clone()).collect();
-        self.learned_signatures.extend(sigs);
+        // Preserve suppression of narrow templates after widening, but remove
+        // signatures displaced by a same-name merge. Parse before any mutation.
+        let mut incoming = VM::new();
+        let count = incoming.load_skills_from_file(path)?;
+        for (name, skill) in incoming.subroutines {
+            if let Some(old) = self.vm.subroutines.insert(name, skill) {
+                self.learned_signatures.remove(&old.signature);
+            }
+        }
+        self.learned_signatures.extend(
+            self.vm
+                .subroutines
+                .values()
+                .map(|skill| skill.signature.clone()),
+        );
         Ok(count)
     }
 }
@@ -1816,12 +1900,12 @@ mod tests {
         let mut learner = Learner::new();
         for value in [7u32, 200, 9999] {
             for _ in 0..5 {
-                learner.observe(&vec![value; 4]);
+                learner.observe(&[value; 4]);
             }
         }
         assert_eq!(learner.skill_count(), 1);
 
-        let (out, cost) = learner.generate(&vec![42, 42, 42, 42], true);
+        let (out, cost) = learner.generate(&[42, 42, 42, 42], true);
         assert_eq!(out, vec![42, 42, 42, 42]);
         assert_eq!(cost, 1);
     }
@@ -1858,11 +1942,14 @@ mod tests {
     #[test]
     fn skills_round_trip_through_file_survives_restart() {
         let dir = std::env::temp_dir();
-        let path = dir.join(format!("xdpd_test_skills_{:?}.tsv", std::thread::current().id()));
+        let path = dir.join(format!(
+            "xdpd_test_skills_{:?}.tsv",
+            std::thread::current().id()
+        ));
 
         let mut learner = Learner::new();
         for _ in 0..5 {
-            learner.observe(&vec![1, 0, 1, 0]);
+            learner.observe(&[1, 0, 1, 0]);
         }
         assert_eq!(learner.skill_count(), 1);
         learner.save_to_file(&path).unwrap();
@@ -1874,14 +1961,14 @@ mod tests {
         assert_eq!(loaded, 1);
         assert_eq!(restarted.skill_count(), 1);
 
-        let (out, cost) = restarted.generate(&vec![1, 0, 1, 0], true);
+        let (out, cost) = restarted.generate(&[1, 0, 1, 0], true);
         assert_eq!(out, vec![1, 0, 1, 0]);
         assert_eq!(cost, 1);
 
         // Loaded skills' signatures are known, so re-observing the same
         // shape must not compile a duplicate skill.
         for _ in 0..5 {
-            restarted.observe(&vec![1, 0, 1, 0]);
+            restarted.observe(&[1, 0, 1, 0]);
         }
         assert_eq!(restarted.skill_count(), 1);
 
@@ -1906,7 +1993,14 @@ mod tests {
     fn detect_arithmetic_pattern() {
         let seq = vec![0, 2, 4, 6, 8];
         let p = detect_pattern(&seq).unwrap();
-        assert!(matches!(p, Pattern::Arithmetic { start: 0, delta: 2, len: 5 }));
+        assert!(matches!(
+            p,
+            Pattern::Arithmetic {
+                start: 0,
+                delta: 2,
+                len: 5
+            }
+        ));
     }
 
     #[test]
@@ -1931,7 +2025,11 @@ mod tests {
 
     #[test]
     fn pattern_generate_arithmetic() {
-        let p = Pattern::Arithmetic { start: 10, delta: 10, len: 4 };
+        let p = Pattern::Arithmetic {
+            start: 10,
+            delta: 10,
+            len: 4,
+        };
         assert_eq!(p.generate(), vec![10, 20, 30, 40]);
     }
 
@@ -1965,12 +2063,12 @@ mod tests {
         let mut learner = Learner::new();
         // Learn a constant baseline
         for _ in 0..5 {
-            learner.observe(&vec![42, 42, 42, 42]);
+            learner.observe(&[42, 42, 42, 42]);
         }
         // Known pattern should show compression
-        let ratio_known = learner.check_anomaly(&vec![42, 42, 42, 42]);
+        let ratio_known = learner.check_anomaly(&[42, 42, 42, 42]);
         // Unknown pattern should show less compression
-        let ratio_unknown = learner.check_anomaly(&vec![1, 3, 7, 15]);
+        let ratio_unknown = learner.check_anomaly(&[1, 3, 7, 15]);
         assert!(ratio_known >= ratio_unknown);
     }
 
@@ -2010,7 +2108,10 @@ mod tests {
         vm.load_program(vec![Instr::Call("s".into(), vec![10]), Instr::Ret]);
         vm.run();
         assert_eq!(vm.output(), &[10, 12, 14]);
-        assert_eq!(vm.call_depth, 0, "depth must unwind after a successful call");
+        assert_eq!(
+            vm.call_depth, 0,
+            "depth must unwind after a successful call"
+        );
         assert!(vm.last_error().is_none());
 
         // Second: at the ceiling, the guard refuses the call instead of
@@ -2100,8 +2201,7 @@ mod tests {
 
     #[test]
     fn template_refuses_any_mismatch_with_no_near_misses() {
-        let shape =
-            PatternShape::Template(vec![Slot::Fixed(71), Slot::Var, Slot::Fixed(200)]);
+        let shape = PatternShape::Template(vec![Slot::Fixed(71), Slot::Var, Slot::Fixed(200)]);
         assert!(shape.matches(&[71, 8814, 200]).is_some());
         // Every one of these differs from the template. None may match.
         assert!(shape.matches(&[72, 8814, 200]).is_none(), "leading Fixed");
@@ -2183,7 +2283,8 @@ mod tests {
         let mut restarted = VM::new();
         assert_eq!(restarted.load_skills(buf.as_slice()).unwrap(), 1);
         assert_eq!(
-            restarted.subroutines()["logline"].shape, shape,
+            restarted.subroutines()["logline"].shape,
+            shape,
             "shape must survive the round trip exactly"
         );
 
@@ -2250,9 +2351,9 @@ mod tests {
         ] {
             let mut vm = VM::new();
             assert_eq!(
-                vm.load_skills(bad.as_bytes()).unwrap(),
-                0,
-                "should have skipped the bad line: {}",
+                vm.load_skills(bad.as_bytes()).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidData,
+                "should have rejected the bad line: {}",
                 bad
             );
             assert_eq!(vm.skill_count(), 0);
@@ -2370,7 +2471,11 @@ mod tests {
             "100k tokens took {:?}, expected far less",
             elapsed
         );
-        println!("100k tokens in {:?} ({} skills)", elapsed, learner.skill_count());
+        println!(
+            "100k tokens in {:?} ({} skills)",
+            elapsed,
+            learner.skill_count()
+        );
     }
 
     #[test]
@@ -2410,13 +2515,20 @@ mod tests {
         // detect_pattern sees nothing here: the slice as a whole is not one
         // invariant. scan_runs finds both runs and ignores the noise.
         let seq = vec![1, 2, 3, 4, 91, 50, 50, 50, 50, 7, 33];
-        assert!(detect_pattern(&seq).is_none(), "whole-slice detection fails");
+        assert!(
+            detect_pattern(&seq).is_none(),
+            "whole-slice detection fails"
+        );
 
         let runs = scan_runs(&seq, 3);
         assert_eq!(runs.len(), 2, "got {:?}", runs);
         assert_eq!(
             runs[0],
-            Pattern::Arithmetic { start: 1, delta: 1, len: 4 }
+            Pattern::Arithmetic {
+                start: 1,
+                delta: 1,
+                len: 4
+            }
         );
         assert_eq!(runs[1], Pattern::Constant { value: 50, len: 4 });
     }
@@ -2427,7 +2539,14 @@ mod tests {
         // nested inside it.
         let runs = scan_runs(&[0, 2, 4, 6, 8, 10], 3);
         assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0], Pattern::Arithmetic { start: 0, delta: 2, len: 6 });
+        assert_eq!(
+            runs[0],
+            Pattern::Arithmetic {
+                start: 0,
+                delta: 2,
+                len: 6
+            }
+        );
 
         // Too short to qualify.
         assert!(scan_runs(&[5, 6], 3).is_empty());
@@ -2444,7 +2563,11 @@ mod tests {
         assert!(
             learner.skills().iter().any(|s| s.signature == "const:x4"),
             "learned: {:?}",
-            learner.skills().iter().map(|s| &s.signature).collect::<Vec<_>>()
+            learner
+                .skills()
+                .iter()
+                .map(|s| &s.signature)
+                .collect::<Vec<_>>()
         );
     }
 
@@ -2647,7 +2770,11 @@ mod tests {
             learner.skill_count(),
             0,
             "learned from noise: {:?}",
-            learner.skills().iter().map(|s| &s.signature).collect::<Vec<_>>()
+            learner
+                .skills()
+                .iter()
+                .map(|s| &s.signature)
+                .collect::<Vec<_>>()
         );
     }
 
@@ -2756,8 +2883,7 @@ mod tests {
         });
         for len in 2..60usize {
             for delta in 1..40i32 {
-                let rec: Vec<Token> =
-                    (0..len).map(|k| (k as i32 * delta) as Token).collect();
+                let rec: Vec<Token> = (0..len).map(|k| (k as i32 * delta) as Token).collect();
                 learner.observe(&rec);
                 learner.observe(&rec);
             }
@@ -2893,11 +3019,28 @@ mod tests {
     }
 
     #[test]
+    fn detectors_only_return_expandable_patterns() {
+        let mut input = vec![7; MAX_SPAN];
+        assert_eq!(detect_pattern(&input).unwrap().generate(), input);
+        assert_eq!(scan_runs(&input, 3)[0].generate(), input);
+        input.push(7);
+        assert!(detect_pattern(&input).is_none());
+        assert!(align_template(&input, &input).is_none());
+        input.extend([2, 2, 2]);
+        assert_eq!(
+            scan_runs(&input, 3),
+            [Pattern::Constant { value: 2, len: 3 }]
+        );
+    }
+
+    #[test]
     fn check_anomaly_empty_sequence_returns_finite() {
-        let mut learner = Learner::new();
+        let learner = Learner::new();
         let ratio = learner.check_anomaly(&[]);
         assert!(ratio.is_finite());
         assert_eq!(ratio, 1.0);
     }
 }
 
+#[cfg(test)]
+mod accounting;

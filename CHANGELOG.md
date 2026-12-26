@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0
+
+See [release notes and migration guidance](docs/v0.4.0.md). Detection and
+alignment now reject unexpandable results. Run scanning skips oversized runs.
+
+### Composition and scoring
+
+- Raw generation and repeat complexity exclude the terminal return. Recheck
+  thresholds based on old compression ratios.
+- `check_anomaly` accepts a shared reference and leaves VM and learner state intact.
+- Indexed composition now considers single-copy repeats and breaks ties by
+  skill key across buckets. See [verification and compatibility](docs/phase-8.1.md).
+
+### Persistence and checked execution
+
+- Skill saves propagate serialization, write and flush failures. File saves
+  synchronize a new sibling before replacement. See [failure boundaries](docs/phase-8.0.md).
+- V1/V2 reads now reject malformed records and duplicate names as a unit.
+  Correct or restore invalid files before loading. Writers still emit V2.
+- Added `PatternShape::try_to_instructions`. Invalid shapes and incorrect
+  parameter counts no longer panic. See the report for new resource limits.
+
 ## 0.3.0
 
 Behaviour change: template learning no longer goes through `min_occurrences`.
