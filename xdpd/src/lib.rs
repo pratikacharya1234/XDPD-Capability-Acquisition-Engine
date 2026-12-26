@@ -643,7 +643,7 @@ impl VM {
     /// Return all skills sorted by strength (strongest first).
     pub fn skills(&self) -> Vec<&Skill> {
         let mut skills: Vec<_> = self.subroutines.values().collect();
-        skills.sort_by_key(|s| std::cmp::Reverse(s.strength));
+        skills.sort_by_key(|s| (std::cmp::Reverse(s.strength), &s.name));
         skills
     }
 
@@ -1070,11 +1070,26 @@ impl Present {
     }
 }
 
-/// Compose a minimal-instruction program to produce the target sequence
-/// using the available skills. Uses dynamic programming: for each position
-/// in the target, it selects the cheapest option — either naive byte-by-byte
-/// emission (2 ops per token) or calling a learned skill (1 Call + body).
+// Top-level encoded opcodes. The common terminal Ret is framing.
+const CALL_COST: u64 = 1;
+const LITERAL_COST: u64 = 2;
+
+fn raw_cost(tokens: usize) -> u64 {
+    (tokens as u64).saturating_mul(LITERAL_COST)
+}
+
+/// Minimize encoded opcode count. Load + Output costs two per literal,
+/// Call costs one including its operands. Excludes the final Ret and bodies.
+/// Equal costs prefer the earliest last step, then the smallest skill key.
 pub fn compose(skills: &HashMap<String, Skill>, target: &[Token]) -> (Vec<Instr>, u64) {
+    compose_with_index(skills, target, skills.len() >= 256)
+}
+
+fn compose_with_index(
+    skills: &HashMap<String, Skill>,
+    target: &[Token],
+    use_index: bool,
+) -> (Vec<Instr>, u64) {
     let n = target.len();
     if n == 0 {
         return (vec![Instr::Ret], 0);
@@ -1089,12 +1104,6 @@ pub fn compose(skills: &HashMap<String, Skill>, target: &[Token]) -> (Vec<Instr>
     // dependent on HashMap iteration order.
     let mut entries: Vec<(&String, &Skill)> = skills.iter().collect();
     entries.sort_by(|a, b| a.0.cmp(b.0));
-
-    // Below this, scanning every skill beats building and probing an index.
-    // Measured on a 512-token target: at 100 skills the scan is roughly twice
-    // as fast, by 1000 the index is five times faster.
-    const INDEX_THRESHOLD: usize = 256;
-    let use_index = entries.len() >= INDEX_THRESHOLD;
 
     let mut index: HashMap<MatchKey, Vec<usize>> = HashMap::new();
     let mut spans: Vec<usize> = Vec::new();
@@ -1113,11 +1122,19 @@ pub fn compose(skills: &HashMap<String, Skill>, target: &[Token]) -> (Vec<Instr>
     spans.sort_unstable();
     spans.dedup();
 
-    // Pair each span with its proper divisors, for probing Repeat shapes.
+    // Include the span itself for valid single-copy Repeat shapes.
     // A Vec rather than a HashMap so the hot loop indexes instead of hashing.
     let spans: Vec<(usize, Vec<usize>)> = spans
         .into_iter()
-        .map(|len| (len, (1..=len / 2).filter(|u| len % u == 0).collect()))
+        .map(|len| {
+            (
+                len,
+                (1..=len / 2)
+                    .filter(|u| len % u == 0)
+                    .chain([len])
+                    .collect(),
+            )
+        })
         .collect();
     let mut keys: Vec<MatchKey> = Vec::with_capacity(32);
 
@@ -1133,8 +1150,10 @@ pub fn compose(skills: &HashMap<String, Skill>, target: &[Token]) -> (Vec<Instr>
         }
 
         // Naive: emit one token (2 ops: Load + Output)
-        if dp[i] + 2 < dp[i + 1] {
-            dp[i + 1] = dp[i] + 2;
+        let literal = dp[i].saturating_add(LITERAL_COST);
+        let call = dp[i].saturating_add(CALL_COST);
+        if literal < dp[i + 1] {
+            dp[i + 1] = literal;
             choice[i + 1] = Some((i, None));
         }
 
@@ -1146,11 +1165,11 @@ pub fn compose(skills: &HashMap<String, Skill>, target: &[Token]) -> (Vec<Instr>
             // cover a given span wins, matching the indexed path's behaviour.
             for (idx, (_, skill)) in entries.iter().enumerate() {
                 let span = skill.shape.span_len();
-                if span == 0 || i + span > n || dp[i] + 1 >= dp[i + span] {
+                if span == 0 || i + span > n || call >= dp[i + span] {
                     continue;
                 }
                 if let Some(params) = skill.shape.matches(&target[i..i + span]) {
-                    dp[i + span] = dp[i] + 1;
+                    dp[i + span] = call;
                     choice[i + span] = Some((i, Some((idx, params))));
                 }
             }
@@ -1162,24 +1181,29 @@ pub fn compose(skills: &HashMap<String, Skill>, target: &[Token]) -> (Vec<Instr>
             if i + span > n {
                 break; // spans are sorted, so nothing longer fits either
             }
-            if dp[i] + 1 >= dp[i + span] {
+            if call >= dp[i + span] {
                 continue; // cannot improve; skip the match attempt entirely
             }
             let slice = &target[i..i + span];
             let mut hit = None;
             fill_probe_keys(&mut keys, slice, span, divisors, &present);
-            'probe: for key in keys.iter() {
+            for key in &keys {
                 if let Some(candidates) = index.get(key) {
                     for &idx in candidates {
+                        // Buckets are name-sorted. Compare winners across
+                        // key families instead of preferring probe order.
+                        if hit.as_ref().is_some_and(|(best, _)| idx >= *best) {
+                            break;
+                        }
                         if let Some(params) = entries[idx].1.shape.matches(slice) {
                             hit = Some((idx, params));
-                            break 'probe;
+                            break;
                         }
                     }
                 }
             }
             if let Some((idx, params)) = hit {
-                dp[i + span] = dp[i] + 1;
+                dp[i + span] = call;
                 choice[i + span] = Some((i, Some((idx, params))));
             }
         }
@@ -1467,7 +1491,10 @@ impl Learner {
             if contradictions * WIDEN_DEN > seq.len() * WIDEN_NUM {
                 continue;
             }
-            if best.as_ref().is_some_and(|b| hits <= b.1) {
+            if best
+                .as_ref()
+                .is_some_and(|b| hits < b.1 || (hits == b.1 && skill.name >= b.0))
+            {
                 continue;
             }
             let merged = slots
@@ -1696,7 +1723,7 @@ impl Learner {
     }
 
     /// Returns (output_tokens, program_level_instruction_count).
-    /// Program level: 1 Call = 1 instruction regardless of body size.
+    /// See [compose] for encoded cost. Execution still reinforces calls.
     pub fn generate(&mut self, target: &[Token], use_learned: bool) -> (Vec<Token>, u64) {
         self.vm.reset();
 
@@ -1714,22 +1741,21 @@ impl Learner {
         prog.push(Instr::Ret);
         self.vm.load_program(prog);
         self.vm.run();
-        (self.vm.output().to_vec(), self.vm.instruction_count())
+        (self.vm.output().to_vec(), raw_cost(target.len()))
     }
 
-    /// Check whether a sequence matches any learned pattern.
-    /// Returns a compression ratio. Values near 1.0 indicate the sequence
-    /// does not match learned patterns — useful for anomaly detection.
-    pub fn check_anomaly(&mut self, sequence: &[Token]) -> f64 {
-        let (_, naive) = self.generate(sequence, false);
-        let (_, learned) = self.generate(sequence, true);
-        if learned == 0 {
+    /// Raw / optimal encoded cost. Empty input scores 1.0.
+    /// This only plans a program. It never executes or reinforces skills.
+    pub fn check_anomaly(&self, sequence: &[Token]) -> f64 {
+        if sequence.is_empty() || self.vm.subroutines().is_empty() {
             return 1.0;
         }
-        naive as f64 / learned as f64
+        let (_, cost) = compose(self.vm.subroutines(), sequence);
+        // Every step consumes at least one token and costs at least one op.
+        raw_cost(sequence.len()) as f64 / cost as f64
     }
 
-    /// Return the number of learned skills.
+    /// Number of learned skills.
     pub fn skill_count(&self) -> usize {
         self.vm.skill_count()
     }
@@ -2992,7 +3018,7 @@ mod tests {
 
     #[test]
     fn check_anomaly_empty_sequence_returns_finite() {
-        let mut learner = Learner::new();
+        let learner = Learner::new();
         let ratio = learner.check_anomaly(&[]);
         assert!(ratio.is_finite());
         assert_eq!(ratio, 1.0);
